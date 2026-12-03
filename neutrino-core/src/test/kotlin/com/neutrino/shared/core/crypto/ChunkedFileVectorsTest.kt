@@ -40,7 +40,7 @@ class ChunkedFileVectorsTest {
     @Test
     fun opensEveryCase() {
         val cases = vectors["cases"]!!.jsonArray
-        assertEquals(11, cases.size)
+        assertEquals(16, cases.size)
         for (case in cases) {
             val c = case.jsonObject
             val name = c["name"]!!.jsonPrimitive.content
@@ -61,7 +61,7 @@ class ChunkedFileVectorsTest {
     @Test
     fun rejectsEveryRejectionWithAndWithoutMetadata() {
         val rejected = vectors["rejected"]!!.jsonArray
-        assertEquals(13, rejected.size)
+        assertEquals(23, rejected.size)
         for (entry in rejected) {
             val r = entry.jsonObject
             val name = r["name"]!!.jsonPrimitive.content
@@ -89,6 +89,31 @@ class ChunkedFileVectorsTest {
                 assertArrayEquals("$size at $chunk", plain, FileCrypto.decryptFile(blob, key))
             }
         }
+    }
+
+    @Test
+    fun seekableNeb1RoundTripsAtTheBoundarySizes() {
+        for (chunk in listOf(SecretStream.NEB1_MIN_CHUNK_SIZE, 65_536)) {
+            for (size in listOf(0, 1, chunk - 1, chunk, chunk + 1, 2 * chunk, 2 * chunk + 1)) {
+                val key = FileCrypto.generateDek()
+                val plain = plaintext(size)
+                val blob = SecretStream.encryptNeb1(plain, key, chunk, SecretStream.Neb1Alg.SEEKABLE)
+                assertEquals(2, blob[5].toInt())
+                assertEquals(44 + size + 16 * maxOf(1, (size + chunk - 1) / chunk), blob.size)
+                assertArrayEquals("$size at $chunk", plain, FileCrypto.decryptFile(blob, key))
+                val streamed = ByteArrayOutputStream()
+                assertTrue(FileCrypto.decryptFile(ByteArrayInputStream(blob), streamed, key, totalLength = blob.size.toLong()))
+                assertArrayEquals("$size at $chunk, streamed", plain, streamed.toByteArray())
+            }
+        }
+    }
+
+    @Test
+    fun theWriterPicksSeekableForMediaOnly() {
+        assertEquals(SecretStream.Neb1Alg.SEEKABLE, FileCrypto.neb1AlgFor("video/mp4"))
+        assertEquals(SecretStream.Neb1Alg.SEEKABLE, FileCrypto.neb1AlgFor("Audio/MPEG"))
+        assertEquals(SecretStream.Neb1Alg.SEQUENTIAL, FileCrypto.neb1AlgFor("image/jpeg"))
+        assertEquals(SecretStream.Neb1Alg.SEQUENTIAL, FileCrypto.neb1AlgFor(null))
     }
 
     @Test
