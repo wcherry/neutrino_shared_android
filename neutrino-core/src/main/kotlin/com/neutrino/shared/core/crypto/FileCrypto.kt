@@ -30,6 +30,12 @@ object FileCrypto {
     fun encryptFile(plaintext: ByteArray, dek: ByteArray): ByteArray = SecretStream.encrypt(plaintext, dek)
 
     /**
+     * The NEB1 `alg` a writer uses for a body of this MIME type (spec §4.3, neutrino#352): seekable
+     * for video and audio, so a player can jump to any chunk; sequential for everything else.
+     */
+    fun neb1AlgFor(mimeType: String?): SecretStream.Neb1Alg = SecretStream.Neb1Alg.forMimeType(mimeType)
+
+    /**
      * Opens a file body in any shape the platform writes, chosen by the bytes (spec §3.5–§3.6):
      *
      * - **NEB1** when it starts `NEB1`. A malformed header falls through to the other shapes (a

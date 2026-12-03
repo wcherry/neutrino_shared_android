@@ -71,6 +71,8 @@ object CrossCheck {
             put("encryptedLargeFile", B64.encode(largeOut.toByteArray()))
             // NEB1 (neutrino#318), ~49 chunks of 4 KiB: the web must open this writer's AD and framing.
             put("encryptedNeb1File", B64.encode(SecretStream.encryptNeb1(large, dek, 4096)))
+            // NEB1 alg 0x02 (neutrino#352): the nonce derivation and per-chunk AD the web must agree on.
+            put("encryptedNeb1SeekableFile", B64.encode(SecretStream.encryptNeb1(large, dek, 4096, SecretStream.Neb1Alg.SEEKABLE)))
             put("encryptedMetadata", FileCrypto.encryptMetadata("Plan — v2.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", dek))
             put("keyringJson", KeyringCodec.encodeJson(ring))
             put("recoveryKit", RecoveryKit.export(ring))
@@ -103,6 +105,11 @@ object CrossCheck {
         check("web NEB1 file decrypts here") {
             val blob = B64.decode(s(w, "encryptedNeb1File"))!!
             SecretStream.hasNeb1Magic(blob) &&
+                FileCrypto.decryptFile(blob, B64.decode(s(a, "dek"))!!).decodeToString() == PLAINTEXT.repeat(200)
+        }
+        check("web NEB1 alg 0x02 file decrypts here") {
+            val blob = B64.decode(s(w, "encryptedNeb1SeekableFile"))!!
+            blob[5].toInt() == 2 &&
                 FileCrypto.decryptFile(blob, B64.decode(s(a, "dek"))!!).decodeToString() == PLAINTEXT.repeat(200)
         }
         check("web metadata decrypts here") {

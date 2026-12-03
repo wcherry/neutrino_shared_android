@@ -2,6 +2,8 @@ package com.neutrino.shared.core.crypto
 
 import org.bouncycastle.crypto.engines.ChaCha7539Engine
 import org.bouncycastle.crypto.macs.Poly1305
+import org.bouncycastle.crypto.modes.ChaCha20Poly1305
+import org.bouncycastle.crypto.params.AEADParameters
 import org.bouncycastle.crypto.params.KeyParameter
 import org.bouncycastle.crypto.params.ParametersWithIV
 import java.io.ByteArrayInputStream
@@ -32,6 +34,8 @@ import java.security.MessageDigest
  * clients write: a 20-byte prefix, then a stream whose every message carries that prefix as
  * additional data. [decryptNeb1] reads it and [encryptNeb1] writes it; the AD is authenticated
  * exactly as libsodium does — `AD ‖ pad16(AD)` before the tag block, `le64(adlen)` in the lengths.
+ * Its seekable form, `alg 0x02` (#352, spec §3.7), seals every chunk as its own
+ * XChaCha20-Poly1305-IETF message instead, so any chunk opens alone; [Neb1Alg] picks which.
  *
  * One libsodium quirk is reproduced on purpose: the padding after the ciphertext is
  * `(0x10 - 64 + mlen) & 0xf` bytes, i.e. `mlen mod 16`, not the usual `-mlen mod 16`. It is what
@@ -193,6 +197,27 @@ object SecretStream {
     private const val NEB1_PREFIX_BYTES = 20
     private const val NEB1_HEADER_BYTES = 44
 
+    /** How a NEB1 blob's chunks are sealed: its header's `alg` byte (spec §3.2, §3.7). */
+    enum class Neb1Alg(val byte: Byte, internal val tagBytes: Int) {
+        /** Chunks of one secretstream: chunk k needs chunks 0..k-1 first. */
+        SEQUENTIAL(1, ABYTES),
+        /** Every chunk an independent XChaCha20-Poly1305-IETF message: any chunk opens alone. */
+        SEEKABLE(2, 16);
+
+        companion object {
+            fun of(byte: Byte): Neb1Alg? = entries.firstOrNull { it.byte == byte }
+
+            /**
+             * The `alg` a writer uses for a body of this MIME type (spec §4.3): seekable for video
+             * and audio, which a player scrubs through, sequential for everything else.
+             */
+            fun forMimeType(mimeType: String?): Neb1Alg {
+                val type = mimeType?.trim()?.lowercase().orEmpty()
+                return if (type.startsWith("video/") || type.startsWith("audio/")) SEEKABLE else SEQUENTIAL
+            }
+        }
+    }
+
     /** What reading a NEB1 blob found. Only a malformed header may be tried as another shape. */
     sealed class Neb1Result {
         class Opened(val plaintext: ByteArray) : Neb1Result()
@@ -204,22 +229,32 @@ object SecretStream {
         data.size >= 4 && (0 until 4).all { data[it] == NEB1_MAGIC[it] }
 
     /** `NEB1 ‖ version ‖ alg ‖ reserved ‖ be32(chunkSize) ‖ be64(plaintextLength)`. */
-    private fun neb1Prefix(chunkSize: Int, plaintextLength: Long): ByteArray {
+    private fun neb1Prefix(chunkSize: Int, plaintextLength: Long, alg: Neb1Alg): ByteArray {
         val prefix = ByteArray(NEB1_PREFIX_BYTES)
         NEB1_MAGIC.copyInto(prefix)
         prefix[4] = 1
-        prefix[5] = 1
+        prefix[5] = alg.byte
         for (i in 0 until 4) prefix[8 + i] = (chunkSize ushr (8 * (3 - i))).toByte()
         for (i in 0 until 8) prefix[12 + i] = (plaintextLength ushr (8 * (7 - i))).toByte()
         return prefix
     }
 
-    /** Encrypts `plaintext` as NEB1 (spec §4.1). */
-    fun encryptNeb1(plaintext: ByteArray, key: ByteArray, chunkSize: Int = NEB1_DEFAULT_CHUNK_SIZE): ByteArray {
+    /** Encrypts `plaintext` as NEB1 (spec §4.1; §3.7 for [Neb1Alg.SEEKABLE]). */
+    fun encryptNeb1(
+        plaintext: ByteArray,
+        key: ByteArray,
+        chunkSize: Int = NEB1_DEFAULT_CHUNK_SIZE,
+        alg: Neb1Alg = Neb1Alg.SEQUENTIAL,
+    ): ByteArray {
         require(key.size == KEY_BYTES) { "secretstream key must be 32 bytes" }
         require(chunkSize in NEB1_MIN_CHUNK_SIZE..NEB1_MAX_CHUNK_SIZE) { "chunk size out of range" }
+        if (alg == Neb1Alg.SEEKABLE) {
+            val out = ByteArrayOutputStream(NEB1_HEADER_BYTES + plaintext.size + alg.tagBytes * (plaintext.size / chunkSize + 1))
+            encryptNeb1(ByteArrayInputStream(plaintext), out, key, plaintext.size.toLong(), chunkSize, alg)
+            return out.toByteArray()
+        }
         val count = maxOf(1, (plaintext.size + chunkSize - 1) / chunkSize)
-        val prefix = neb1Prefix(chunkSize, plaintext.size.toLong())
+        val prefix = neb1Prefix(chunkSize, plaintext.size.toLong(), alg)
         val header = Sodium.randomBytes(HEADER_BYTES)
         var subkey = Sodium.hchacha20(key, header.copyOfRange(0, 16))
         val nonce = initialNonce(header, 16)
@@ -242,16 +277,17 @@ object SecretStream {
         return out.toByteArray()
     }
 
-    /** A NEB1 header's two numbers, once its fixed fields have checked out. */
-    private class Neb1Header(val chunkSize: Int, val plaintextLength: Long) {
+    /** A NEB1 header's numbers, once its fixed fields have checked out. */
+    private class Neb1Header(val alg: Neb1Alg, val chunkSize: Int, val plaintextLength: Long) {
         val chunkCount: Long get() = maxOf(1L, (plaintextLength + chunkSize - 1) / chunkSize)
-        val blobLength: Long get() = NEB1_HEADER_BYTES + plaintextLength + ABYTES.toLong() * chunkCount
+        val blobLength: Long get() = NEB1_HEADER_BYTES + plaintextLength + alg.tagBytes.toLong() * chunkCount
     }
 
     /** Spec §4.2 steps 1–7 over the first 44 bytes, or `null` when they are not a NEB1 header. */
     private fun parseNeb1Header(head: ByteArray): Neb1Header? {
         if (head.size < NEB1_HEADER_BYTES || !hasNeb1Magic(head)) return null
-        if (head[4].toInt() != 1 || head[5].toInt() != 1 || head[6].toInt() != 0 || head[7].toInt() != 0) return null
+        if (head[4].toInt() != 1 || head[6].toInt() != 0 || head[7].toInt() != 0) return null
+        val alg = Neb1Alg.of(head[5]) ?: return null
         var chunk = 0L
         for (i in 0 until 4) chunk = (chunk shl 8) or (head[8 + i].toLong() and 0xff)
         var length = 0L
@@ -259,7 +295,7 @@ object SecretStream {
         if (chunk !in NEB1_MIN_CHUNK_SIZE.toLong()..NEB1_MAX_CHUNK_SIZE.toLong()) return null
         // Negative is a length over 2⁶³, which no blob can have.
         if (length < 0 || length > Long.MAX_VALUE / 2) return null
-        return Neb1Header(chunk.toInt(), length)
+        return Neb1Header(alg, chunk.toInt(), length)
     }
 
     /** Decrypts a NEB1 blob (spec §4.2), checking the whole header and length before any chunk. */
@@ -271,8 +307,21 @@ object SecretStream {
         val chunkSize = header.chunkSize
         val plainLength = header.plaintextLength.toInt()
         val count = maxOf(1, (plainLength + chunkSize - 1) / chunkSize)
-        if (data.size.toLong() != NEB1_HEADER_BYTES.toLong() + plainLength + ABYTES.toLong() * count) {
-            return Neb1Result.BadHeader
+        if (data.size.toLong() != header.blobLength) return Neb1Result.BadHeader
+        if (header.alg == Neb1Alg.SEEKABLE) {
+            val head = data.copyOfRange(0, NEB1_HEADER_BYTES)
+            val out = ByteArrayOutputStream(plainLength)
+            var offset = NEB1_HEADER_BYTES
+            for (index in 0 until count) {
+                val want = minOf(chunkSize, plainLength - index * chunkSize)
+                val plain = openSeekable(key, head, index.toLong(), index == count - 1,
+                    data.copyOfRange(offset, offset + want + Neb1Alg.SEEKABLE.tagBytes), want)
+                    ?: return Neb1Result.BadAuthentication
+                out.write(plain)
+                plain.fill(0)
+                offset += want + Neb1Alg.SEEKABLE.tagBytes
+            }
+            return Neb1Result.Opened(out.toByteArray())
         }
         val prefix = data.copyOfRange(0, NEB1_PREFIX_BYTES)
         var subkey = Sodium.hchacha20(key, data.copyOfRange(NEB1_PREFIX_BYTES, NEB1_PREFIX_BYTES + 16))
@@ -352,6 +401,23 @@ object SecretStream {
         head: ByteArray,
         header: Neb1Header,
     ): Boolean {
+        if (header.alg == Neb1Alg.SEEKABLE) {
+            val tagBytes = Neb1Alg.SEEKABLE.tagBytes
+            val buf = ByteArray(header.chunkSize + tagBytes)
+            try {
+                for (index in 0 until header.chunkCount) {
+                    val want = minOf(header.chunkSize.toLong(), header.plaintextLength - index * header.chunkSize).toInt()
+                    if (input.readUpTo(buf, want + tagBytes) != want + tagBytes) return false
+                    val plain = openSeekable(key, head, index, index == header.chunkCount - 1,
+                        buf.copyOf(want + tagBytes), want) ?: return false
+                    output.write(plain)
+                    plain.fill(0)
+                }
+                return input.read() < 0
+            } finally {
+                buf.fill(0)
+            }
+        }
         val prefix = head.copyOfRange(0, NEB1_PREFIX_BYTES)
         var subkey = Sodium.hchacha20(key, head.copyOfRange(NEB1_PREFIX_BYTES, NEB1_PREFIX_BYTES + 16))
         val nonce = initialNonce(head, NEB1_PREFIX_BYTES + 16)
@@ -411,12 +477,31 @@ object SecretStream {
         key: ByteArray,
         length: Long,
         chunkSize: Int = NEB1_DEFAULT_CHUNK_SIZE,
+        alg: Neb1Alg = Neb1Alg.SEQUENTIAL,
     ): Long {
         require(key.size == KEY_BYTES) { "secretstream key must be 32 bytes" }
         require(chunkSize in NEB1_MIN_CHUNK_SIZE..NEB1_MAX_CHUNK_SIZE) { "chunk size out of range" }
         require(length >= 0) { "length must not be negative" }
-        val header = Neb1Header(chunkSize, length)
-        val prefix = neb1Prefix(chunkSize, length)
+        val header = Neb1Header(alg, chunkSize, length)
+        val prefix = neb1Prefix(chunkSize, length, alg)
+        if (alg == Neb1Alg.SEEKABLE) {
+            val nonceBase = Sodium.randomBytes(24)
+            output.write(prefix)
+            output.write(nonceBase)
+            val head = prefix + nonceBase
+            val buf = ByteArray(chunkSize)
+            try {
+                for (index in 0 until header.chunkCount) {
+                    val want = minOf(chunkSize.toLong(), length - index * chunkSize).toInt()
+                    if (input.readUpTo(buf, want) != want) throw java.io.IOException("input ended before $length bytes")
+                    output.write(sealSeekable(key, head, index, index == header.chunkCount - 1, buf.copyOf(want)))
+                }
+                if (input.read() >= 0) throw java.io.IOException("input longer than $length bytes")
+            } finally {
+                buf.fill(0)
+            }
+            return header.blobLength
+        }
         val ssHeader = Sodium.randomBytes(HEADER_BYTES)
         var subkey = Sodium.hchacha20(key, ssHeader.copyOfRange(0, 16))
         val nonce = initialNonce(ssHeader, 16)
@@ -438,6 +523,56 @@ object SecretStream {
             buf.fill(0)
         }
         return header.blobLength
+    }
+
+    // ── NEB1 alg 0x02: one XChaCha20-Poly1305-IETF message per chunk (spec §3.7) ────────────────
+
+    /** Chunk `index`'s nonce: the header's 24 random bytes with be64(index) XORed into the last 8. */
+    private fun seekableNonce(head: ByteArray, index: Long): ByteArray {
+        val nonce = head.copyOfRange(NEB1_PREFIX_BYTES, NEB1_HEADER_BYTES)
+        for (i in 0 until 8) nonce[16 + i] = (nonce[16 + i].toInt() xor (index ushr (8 * (7 - i))).toInt()).toByte()
+        return nonce
+    }
+
+    /** Chunk AD: the 20-byte prefix, then 0x01 on the last chunk and 0x00 on every other. */
+    private fun seekableAd(head: ByteArray, isFinal: Boolean): ByteArray =
+        head.copyOfRange(0, NEB1_PREFIX_BYTES + 1).also { it[NEB1_PREFIX_BYTES] = if (isFinal) 1 else 0 }
+
+    /**
+     * libsodium's `crypto_aead_xchacha20poly1305_ietf`: an HChaCha20 subkey from the nonce's first
+     * 16 bytes, then RFC 8439 ChaCha20-Poly1305 under `0x00000000 ‖ nonce[16..24]`.
+     */
+    private fun xchachaAead(forEncryption: Boolean, key: ByteArray, nonce: ByteArray, ad: ByteArray): ChaCha20Poly1305 {
+        val subkey = Sodium.hchacha20(key, nonce.copyOfRange(0, 16))
+        val iv = ByteArray(12)
+        System.arraycopy(nonce, 16, iv, 4, 8)
+        return ChaCha20Poly1305().apply { init(forEncryption, AEADParameters(KeyParameter(subkey), 128, iv, ad)) }
+            .also { subkey.fill(0) }
+    }
+
+    private fun sealSeekable(key: ByteArray, head: ByteArray, index: Long, isFinal: Boolean, plain: ByteArray): ByteArray {
+        val aead = xchachaAead(true, key, seekableNonce(head, index), seekableAd(head, isFinal))
+        val out = ByteArray(aead.getOutputSize(plain.size))
+        val n = aead.processBytes(plain, 0, plain.size, out, 0)
+        aead.doFinal(out, n)
+        plain.fill(0)
+        return out
+    }
+
+    /** Opens chunk `index` of an `alg 0x02` blob, which must carry exactly `want` bytes, or `null`. */
+    private fun openSeekable(key: ByteArray, head: ByteArray, index: Long, isFinal: Boolean, chunk: ByteArray, want: Int): ByteArray? {
+        if (chunk.size != want + Neb1Alg.SEEKABLE.tagBytes) return null
+        val aead = xchachaAead(false, key, seekableNonce(head, index), seekableAd(head, isFinal))
+        val out = ByteArray(aead.getOutputSize(chunk.size))
+        return try {
+            val n = aead.processBytes(chunk, 0, chunk.size, out, 0)
+            val total = n + aead.doFinal(out, n)
+            if (total == want) out.copyOf(total) else null
+        } catch (_: org.bouncycastle.crypto.InvalidCipherTextException) {
+            null
+        } finally {
+            out.fill(0)
+        }
     }
 
     // ── One message at a time ──────────────────────────────────────────────────────────────────
