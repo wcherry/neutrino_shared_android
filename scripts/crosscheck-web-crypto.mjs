@@ -42,6 +42,11 @@ await check('Android streamed 200 KB file decrypts on the web', () =>
   createHash('sha256').update(crypto.decryptFile(u(a.encryptedLargeFile), u(a.dek))).digest('hex') === a.largeFileSha256);
 await check('Android NEB1 file decrypts on the web', () =>
   createHash('sha256').update(crypto.decryptFile(u(a.encryptedNeb1File), u(a.dek))).digest('hex') === a.largeFileSha256);
+await check('Android NEB1 alg 0x02 file decrypts on the web', () => {
+  const blob = u(a.encryptedNeb1SeekableFile);
+  return blob[5] === 2 &&
+    createHash('sha256').update(crypto.decryptFile(blob, u(a.dek))).digest('hex') === a.largeFileSha256;
+});
 await check('Android metadata decrypts on the web', () => {
   const m = crypto.decryptMetadata(a.encryptedMetadata, u(a.dek));
   return m.name === 'Plan — v2.docx' && String(m.mimeType).startsWith('application/vnd.openxml');
@@ -77,6 +82,7 @@ const web = {
   sealedDek: crypto.encryptFileKey(u(a.dek), u(a.publicKey)),
   encryptedFile: b(crypto.encryptFile(new TextEncoder().encode(a.plaintext), u(a.dek))),
   encryptedNeb1File: b(crypto.encryptFileNeb1(new TextEncoder().encode(a.plaintext.repeat(200)), u(a.dek), 4096)),
+  encryptedNeb1SeekableFile: b(crypto.encryptFileNeb1(new TextEncoder().encode(a.plaintext.repeat(200)), u(a.dek), 4096, crypto.NEB1_ALG_SEEKABLE)),
   encryptedMetadata: crypto.encryptMetadata({ name: 'Plan — v2.docx', mimeType: 'application/pdf' }, u(a.dek)),
   keyringJson: JSON.stringify(keyring.serializeKeyring(ring)),
   recoveryKit: recoveryKit.exportRecoveryKit(ring),
