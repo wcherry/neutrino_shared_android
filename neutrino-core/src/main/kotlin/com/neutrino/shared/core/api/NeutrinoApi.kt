@@ -1,6 +1,8 @@
 package com.neutrino.shared.core.api
 
+import com.neutrino.shared.core.crypto.FileCrypto
 import com.neutrino.shared.core.keys.ArchivedKeys
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -169,6 +171,62 @@ open class NeutrinoApi(val http: OkHttpClient, val auth: AuthClient) {
         }))
     }
 
+    /**
+     * Everyone apart from the caller whose key a new file in [folderId] must be sealed to, reused
+     * for a minute per folder so a batch of uploads into one folder asks once.
+     */
+    suspend fun keyRecipients(folderId: String): List<KeyRecipientDto> {
+        val now = clock()
+        synchronized(recipientCache) {
+            recipientCache[folderId]?.let { (at, list) -> if (now - at < RECIPIENT_CACHE_MS) return list }
+        }
+        val list = json(KeyRecipientsDto.serializer(), get("/drive/folders/$folderId/key-recipients")).recipients
+        synchronized(recipientCache) { recipientCache[folderId] = now to list }
+        return list
+    }
+
+    /**
+     * Seals a newly uploaded file's [dek] to each of its folder's key recipients — folder links,
+     * personal access tokens' agents (neutrino#361), the owner of a shared folder — and files each
+     * copy with `POST /drive/files/{id}/key/share`.
+     *
+     * Best effort, as on the web: it never throws. The file is stored and the uploader can open it;
+     * a copy that misses reaches its recipient through the owner's catch-up on the web. A file at
+     * the Drive root (`folderId` null) has no recipients.
+     *
+     * @return how many recipients the key reached.
+     */
+    suspend fun sealToFolderRecipients(fileId: String, dek: ByteArray, folderId: String?): Int {
+        if (folderId.isNullOrEmpty()) return 0
+        val recipients = try {
+            keyRecipients(folderId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return 0
+        }
+        var sealed = 0
+        for (r in recipients) {
+            try {
+                text(method("POST", "/drive/files/$fileId/key/share", buildJsonObject {
+                    put("recipientId", r.recipientId)
+                    put("encryptedFileKey", FileCrypto.sealDek(dek, r.publicKey))
+                    put("keyVersion", r.keyVersion)
+                }))
+                sealed++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Next recipient; this one catches up through `unkeyed-files`.
+            }
+        }
+        return sealed
+    }
+
+    /** Milliseconds now; a test moves it to expire the recipient cache. */
+    internal var clock: () -> Long = System::currentTimeMillis
+    private val recipientCache = HashMap<String, Pair<Long, List<KeyRecipientDto>>>()
+
     /** The user's **active** published key, or `null` when they have published none (404). */
     suspend fun publishedKey(userId: String): PublicKeyDto? =
         jsonOrNull(PublicKeyDto.serializer(), get("/auth/users/$userId/public-key"))
@@ -210,3 +268,6 @@ open class NeutrinoApi(val http: OkHttpClient, val auth: AuthClient) {
         val JSON = "application/json; charset=utf-8".toMediaType()
     }
 }
+
+/** How long a folder's key recipients are reused. */
+private const val RECIPIENT_CACHE_MS = 60_000L

@@ -43,6 +43,24 @@ data class FolderContentsDto(
     val files: List<FileDto> = emptyList(),
 )
 
+/**
+ * Someone else a new file's DEK must be sealed to: a folder link (`guest:{id}`), a personal access
+ * token's agent (`pat:{id}`, neutrino#361), or the folder's owner. Sealing treats every kind alike.
+ */
+@Serializable
+data class KeyRecipientDto(
+    val recipientId: String,
+    /** `owner`, `link` or `agent`. */
+    val kind: String,
+    /** Curve25519 public key, base64url. */
+    val publicKey: String,
+    val keyVersion: Int,
+    val folderId: String? = null,
+)
+
+@Serializable
+data class KeyRecipientsDto(val recipients: List<KeyRecipientDto>)
+
 @Serializable
 data class FileKeyDto(
     val encryptedFileKey: String,

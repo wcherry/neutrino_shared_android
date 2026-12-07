@@ -56,6 +56,11 @@ class FakeServer {
     val permissions = mutableListOf<Triple<String, String, String>>() // fileId, userId, role
     val users = mutableMapOf(userId to email)
     val requestLog = mutableListOf<String>()
+    /**
+     * folderId → the key recipients `GET /drive/folders/{id}/key-recipients` answers with, as
+     * (recipientId, kind, publicKey). A file in that folder may be sealed to each of them.
+     */
+    val keyRecipients = mutableMapOf<String, List<Triple<String, String, String>>>()
     /** Part names of the last upload, in order. */
     var lastUploadParts = listOf<String>()
 
@@ -181,10 +186,19 @@ class FakeServer {
                 else -> status(405)
             }
         }
+        Regex("/api/v1/drive/folders/([^/]+)/key-recipients").matchEntire(path)?.let { m ->
+            val list = keyRecipients[m.groupValues[1]].orEmpty().joinToString(",") { (id, kind, pk) ->
+                """{"recipientId":"$id","kind":"$kind","publicKey":"$pk","keyVersion":1}"""
+            }
+            return ok("""{"recipients":[$list]}""")
+        }
         Regex("/api/v1/drive/files/([^/]+)/key/share").matchEntire(path)?.let { m ->
             val b = bodyJson(r)
             val recipient = b["recipientId"]!!.jsonPrimitive.content
-            if (permissions.none { it.first == m.groupValues[1] && it.second == recipient }) return status(400, "RECIPIENT_NO_ACCESS")
+            val listed = files[m.groupValues[1]]?.folderId?.let { folder ->
+                keyRecipients[folder].orEmpty().any { it.first == recipient }
+            } == true
+            if (!listed && permissions.none { it.first == m.groupValues[1] && it.second == recipient }) return status(400, "RECIPIENT_NO_ACCESS")
             keyRefs.getOrPut(m.groupValues[1]) { mutableMapOf() }[recipient] =
                 b["encryptedFileKey"]!!.jsonPrimitive.content to b["keyVersion"]!!.jsonPrimitive.content.toInt()
             return ok("{}")
