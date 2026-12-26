@@ -124,6 +124,43 @@ class AuthClient(
     }
 
     /**
+     * Sign in with a code another device was given for this one: the last step of the flow, for a TV
+     * whose phone ran the first two with the TV's PKCE challenge (`TvPairing`).
+     */
+    suspend fun signInWithCode(code: String, codeVerifier: String) {
+        adopt(
+            postToken(
+                "grant_type" to "authorization_code",
+                "code" to code,
+                "code_verifier" to codeVerifier,
+                "redirect_uri" to NeutrinoAppConfig.OAUTH_REDIRECT_URI,
+                "client_id" to config.oauthClientId,
+                named = true,
+            ),
+        )
+    }
+
+    /** Take over a session another [AuthClient] signed in, once the user has confirmed it. */
+    fun adoptSession(from: AuthClient) {
+        val new = from.session ?: throw ApiException.NotSignedIn()
+        serverUrl = from.serverUrl
+        store.save(new)
+        session = new
+    }
+
+    /**
+     * End the session on the server too, so it leaves the account's device list. Best effort, and the
+     * local session is left for [logout]: a device being removed must forget it either way.
+     */
+    suspend fun revoke() {
+        val refresh = session?.refreshToken ?: return
+        withContext(Dispatchers.IO) {
+            val form = FormBody.Builder().add("token", refresh).build()
+            runCatching { http.newCall(Request.Builder().url(url("/api/v1/oauth/revoke")).post(form).build()).await().close() }
+        }
+    }
+
+    /**
      * Create an account and sign straight into it. `POST /auth/register` only writes the user row,
      * so the session comes from the ordinary three steps — which is also what registers this device.
      */
@@ -217,16 +254,20 @@ class AuthClient(
         val expires_in: Long,
     )
 
-    private suspend fun postToken(vararg fields: Pair<String, String>): TokenResponse = withContext(Dispatchers.IO) {
+    /** [named] sends this device's name, for a session the login step did not already name. */
+    private suspend fun postToken(vararg fields: Pair<String, String>, named: Boolean = false): TokenResponse = withContext(Dispatchers.IO) {
         val form = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
-        val request = Request.Builder().url(url("/api/v1/oauth/token")).post(form).build()
+        val request = Request.Builder().url(url("/api/v1/oauth/token")).post(form)
+            .apply { if (named) header(NeutrinoAppConfig.DEVICE_NAME_HEADER, config.headerSafeDeviceName(deviceName())) }
+            .build()
         http.newCall(request).await().use { response ->
             val text = response.body?.string().orEmpty()
             when {
                 response.isSuccessful -> runCatching { apiJson.decodeFromString(TokenResponse.serializer(), text) }
                     .getOrElse { throw AuthException.TokenExchangeFailed(it.message ?: "bad response") }
-                // 4xx is the server refusing the grant. 5xx says nothing about whether the
-                // refresh token is still good, so it must not end the session.
+                // 4xx is the server refusing the grant. 5xx, a timeout and a rate limit say nothing
+                // about whether the refresh token is still good, so they must not end the session.
+                response.code == 408 || response.code == 429 -> throw AuthException.Server(response.code)
                 response.code in 400..499 -> throw AuthException.TokenExchangeFailed("HTTP ${response.code}: ${text.take(200)}")
                 else -> throw AuthException.Server(response.code)
             }

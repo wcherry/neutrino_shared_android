@@ -38,6 +38,12 @@ class FakeServer {
     /** Tokens the server will reject with 401 (to exercise refresh). */
     val revokedAccessTokens = mutableSetOf<String>()
     var refreshTokenValid = true
+    /** When set, `/oauth/token` answers a refresh with this status (a rate limit, say). */
+    var refreshStatus: Int? = null
+    /** Refresh tokens handed to `/oauth/revoke`. */
+    val revokedRefreshTokens = mutableListOf<String>()
+    /** `X-Device-Name` of the last code exchange. */
+    var tokenDeviceName: String? = null
     /** When false, uploads ignore the sealed key in the body (an older server). */
     var acceptsKeyInBody = true
 
@@ -140,11 +146,18 @@ class FakeServer {
                 val form = r.body.readUtf8().split('&').associate { it.substringBefore('=') to java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8") }
                 if (form["client_id"] !in registeredClients) return status(400)
                 when (form["grant_type"]) {
-                    "authorization_code" -> if (form["code"] != "the-code" || form["code_verifier"].isNullOrEmpty()) return status(400)
-                    "refresh_token" -> if (!refreshTokenValid) return status(400, "invalid_grant")
+                    "authorization_code" -> if (form["code"] != "the-code" || form["code_verifier"].isNullOrEmpty()) return status(400) else tokenDeviceName = r.getHeader("X-Device-Name")
+                    "refresh_token" -> {
+                        refreshStatus?.let { return status(it) }
+                        if (!refreshTokenValid) return status(400, "invalid_grant")
+                    }
                     else -> return status(400)
                 }
                 return ok("""{"access_token":"${token()}","refresh_token":"r-$accessTokenCounter","expires_in":900,"token_type":"Bearer"}""")
+            }
+            path == "/api/v1/oauth/revoke" -> {
+                revokedRefreshTokens += java.net.URLDecoder.decode(r.body.readUtf8().substringAfter("token="), "UTF-8")
+                return ok("{}")
             }
             path == "/api/v1/auth/register" -> return ok("{}")
         }
