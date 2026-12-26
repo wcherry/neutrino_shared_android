@@ -130,7 +130,20 @@ object NeutrinoApps {
         oauthClientId = "neutrino-photos-android",
     )
 
-    val all: List<NeutrinoAppConfig> = listOf(drive, calendar, docs, notes, sheets, photos)
+    /**
+     * Photos on Android TV, a separate app from [photos] with its own session and keyring. Seeded by
+     * `neutrino/migrations/00165_oauth__*`; `TVPairing.swift` names the client id as one a phone may
+     * hand its key to.
+     */
+    val photosTv = NeutrinoAppConfig(
+        slug = "photos-tv",
+        displayName = "Neutrino Photos TV",
+        contentNoun = "photos",
+        prefix = "nphototv",
+        oauthClientId = "neutrino-photos-tv",
+    )
+
+    val all: List<NeutrinoAppConfig> = listOf(drive, calendar, docs, notes, sheets, photos, photosTv)
 }
 
 /** Every failure a request can end in, with text a person can act on. */
