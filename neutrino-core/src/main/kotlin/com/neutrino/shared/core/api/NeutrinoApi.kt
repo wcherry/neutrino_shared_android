@@ -243,7 +243,16 @@ open class NeutrinoApi(val http: OkHttpClient, val auth: AuthClient) {
     /** Opens a blob for streaming. The caller closes the response. */
     suspend fun openBlob(fileId: String, versionId: String? = null): Response {
         val path = if (versionId == null) "/drive/files/$fileId" else "/drive/files/$fileId/versions/$versionId/download"
-        val response = send(get(path))
+        return opened(send(get(path)))
+    }
+
+    /** The blob from byte `from` through `to`, or its end. A server that ignores the range answers 200, not 206. */
+    suspend fun openBlobRange(fileId: String, from: Long, to: Long? = null): Response {
+        val request = get("/drive/files/$fileId")
+        return opened(send { request().header("Range", "bytes=$from-${to ?: ""}") })
+    }
+
+    private suspend fun opened(response: Response): Response {
         if (!response.isSuccessful) {
             val body = withContext(Dispatchers.IO) { response.body?.string().orEmpty() }
             response.close()

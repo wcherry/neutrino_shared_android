@@ -575,6 +575,40 @@ object SecretStream {
         }
     }
 
+    /**
+     * Any chunk of an `alg 0x02` blob, in any order (spec §3.7), for a player that seeks. Every byte
+     * it hands on has been authenticated. [key] is used in place: the caller owns it and clears it.
+     */
+    class SeekableBlob private constructor(private val head: ByteArray, private val header: Neb1Header, private val key: ByteArray) {
+        val chunkSize: Int get() = header.chunkSize
+        val plaintextLength: Long get() = header.plaintextLength
+        val chunkCount: Long get() = header.chunkCount
+
+        /** Where chunk `index` starts in the blob. */
+        fun offsetOf(index: Long): Long = NEB1_HEADER_BYTES + index * (chunkSize.toLong() + Neb1Alg.SEEKABLE.tagBytes)
+        fun plaintextLengthOf(index: Long): Int = minOf(chunkSize.toLong(), plaintextLength - index * chunkSize).toInt()
+        fun sealedLengthOf(index: Long): Int = plaintextLengthOf(index) + Neb1Alg.SEEKABLE.tagBytes
+
+        /** Chunk `index` from its bytes in the blob, or `null` when they don't authenticate there. */
+        fun open(index: Long, sealed: ByteArray): ByteArray? {
+            require(index in 0 until chunkCount) { "no chunk $index" }
+            return openSeekable(key, head, index, index == chunkCount - 1, sealed, plaintextLengthOf(index))
+        }
+
+        companion object {
+            /** How much of the blob [of] needs. */
+            const val HEADER_BYTES = NEB1_HEADER_BYTES
+
+            /** `null` unless `head` starts a seekable blob that is exactly `totalLength` long. */
+            fun of(head: ByteArray, totalLength: Long, key: ByteArray): SeekableBlob? {
+                if (key.size != KEY_BYTES) return null
+                val header = parseNeb1Header(head) ?: return null
+                if (header.alg != Neb1Alg.SEEKABLE || header.blobLength != totalLength) return null
+                return SeekableBlob(head.copyOf(NEB1_HEADER_BYTES), header, key)
+            }
+        }
+    }
+
     // ── One message at a time ──────────────────────────────────────────────────────────────────
 
     /** Counter 1 (LE32) followed by the header's last 8 bytes, which sit at `data[at, at+8)`. */
