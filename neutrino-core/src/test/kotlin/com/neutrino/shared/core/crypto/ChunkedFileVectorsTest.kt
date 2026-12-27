@@ -109,6 +109,26 @@ class ChunkedFileVectorsTest {
     }
 
     @Test
+    fun anyChunkOfASeekableBlobOpensAlone() {
+        val key = FileCrypto.generateDek()
+        for (size in listOf(0, 1, 4096, 4097, 20_000)) {
+            val plain = plaintext(size)
+            val bytes = SecretStream.encryptNeb1(plain, key, 4096, SecretStream.Neb1Alg.SEEKABLE)
+            val blob = SecretStream.SeekableBlob.of(bytes.copyOf(44), bytes.size.toLong(), key)!!
+            assertEquals(size.toLong(), blob.plaintextLength)
+            fun sealed(i: Long) = blob.offsetOf(i).toInt().let { bytes.copyOfRange(it, it + blob.sealedLengthOf(i)) }
+            for (i in (0 until blob.chunkCount).reversed()) {
+                val from = (i * 4096).toInt()
+                assertArrayEquals(plain.copyOfRange(from, minOf(size, from + 4096)), blob.open(i, sealed(i)))
+            }
+            if (blob.chunkCount > 2) assertEquals("a chunk moved", null, blob.open(1, sealed(0)))
+            assertEquals("cut short", null, SecretStream.SeekableBlob.of(bytes, bytes.size - 1L, key))
+        }
+        val sequential = SecretStream.encryptNeb1(plaintext(10), key)
+        assertEquals(null, SecretStream.SeekableBlob.of(sequential, sequential.size.toLong(), key))
+    }
+
+    @Test
     fun theWriterPicksSeekableForMediaOnly() {
         assertEquals(SecretStream.Neb1Alg.SEEKABLE, FileCrypto.neb1AlgFor("video/mp4"))
         assertEquals(SecretStream.Neb1Alg.SEEKABLE, FileCrypto.neb1AlgFor("Audio/MPEG"))

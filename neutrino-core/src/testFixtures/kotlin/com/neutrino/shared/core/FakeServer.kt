@@ -230,6 +230,13 @@ class FakeServer {
         Regex("/api/v1/drive/files/([^/]+)").matchEntire(path)?.let { m ->
             if (r.method == "DELETE") return if (files.remove(m.groupValues[1]) != null) ok("{}") else status(404)
             val f = files[m.groupValues[1]] ?: return status(404)
+            Regex("bytes=(\\d+)-(\\d*)").matchEntire(r.getHeader("Range").orEmpty())?.let { range ->
+                val from = range.groupValues[1].toInt()
+                val to = minOf(range.groupValues[2].toIntOrNull() ?: Int.MAX_VALUE, f.blob.size - 1)
+                if (from > to) return status(416)
+                return MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes $from-$to/${f.blob.size}")
+                    .setBody(Buffer().write(f.blob, from, to - from + 1))
+            }
             return MockResponse().setResponseCode(200).setBody(Buffer().write(f.blob))
         }
         if (path == "/api/v1/drive/folders" && r.method == "POST") {
