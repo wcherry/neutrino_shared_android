@@ -121,6 +121,15 @@ object NeutrinoApps {
         oauthClientId = "neutrino-sheets-android",
     )
 
+    /** Seeded by `neutrino/migrations/00178_oauth__*`. The `nslide` prefix matches the iOS Slides app's. */
+    val slides = NeutrinoAppConfig(
+        slug = "slides",
+        displayName = "Neutrino Slides",
+        contentNoun = "presentations",
+        prefix = "nslide",
+        oauthClientId = "neutrino-slides-android",
+    )
+
     /** Seeded by `neutrino/migrations/00160_oauth__*`. The `nphoto` prefix matches the iOS Photos app's. */
     val photos = NeutrinoAppConfig(
         slug = "photos",
@@ -143,7 +152,7 @@ object NeutrinoApps {
         oauthClientId = "neutrino-photos-tv",
     )
 
-    val all: List<NeutrinoAppConfig> = listOf(drive, calendar, docs, notes, sheets, photos, photosTv)
+    val all: List<NeutrinoAppConfig> = listOf(drive, calendar, docs, notes, sheets, slides, photos, photosTv)
 }
 
 /** Every failure a request can end in, with text a person can act on. */

@@ -25,7 +25,7 @@ class AppConfigTest {
         assertEquals(
             listOf(
                 "nd" to "neutrino-android", "ncal" to "neutrino-calendar-android", "ndoc" to "neutrino-docs-android",
-                "nn" to "neutrino-notes-android", "nsheet" to "neutrino-sheets-android", "nphoto" to "neutrino-photos-android",
+                "nn" to "neutrino-notes-android", "nsheet" to "neutrino-sheets-android", "nslide" to "neutrino-slides-android", "nphoto" to "neutrino-photos-android",
                 "nphototv" to "neutrino-photos-tv",
             ),
             NeutrinoApps.all.map { it.prefix to it.oauthClientId },
