@@ -1,0 +1,31 @@
+// Signs release builds with the key described in a properties file outside every repository, so that
+// no key or password is ever committed. Without that file release builds stay unsigned, as in CI.
+//
+// Each app applies this at the end of its build script:
+//     apply(from = "../../neutrino_shared_android/gradle/release-signing.gradle")
+//
+// Groovy, because a Kotlin script applied this way cannot see the Android plugin's types.
+// How to make the key and the file: agent_docs/releasing-android.md
+def described = new File(System.getenv('NEUTRINO_ANDROID_SIGNING')
+        ?: "${System.getProperty('user.home')}/.neutrino/android-signing.properties")
+if (described.isFile()) {
+    def signing = new Properties()
+    described.withInputStream { signing.load(it) }
+    def value = { name ->
+        def v = signing.getProperty(name)
+        if (!v) throw new GradleException("$name is missing from $described")
+        v
+    }
+    android {
+        signingConfigs {
+            release {
+                // Beside the properties file, unless the path is absolute.
+                storeFile = described.toPath().resolveSibling(value('storeFile')).toFile()
+                storePassword = value('storePassword')
+                keyAlias = value('keyAlias')
+                keyPassword = value('keyPassword')
+            }
+        }
+        buildTypes.release.signingConfig = signingConfigs.release
+    }
+}

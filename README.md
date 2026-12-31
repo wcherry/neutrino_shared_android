@@ -29,3 +29,5 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 17)
 ./gradlew :neutrino-core:test :neutrino-android:assembleDebug
 ./scripts/crosscheck-web-crypto.sh   # both ways against ../neutrino/web/packages/e2e-crypto
 ```
+
+To sign and publish the apps, see `agent_docs/releasing-android.md`.
