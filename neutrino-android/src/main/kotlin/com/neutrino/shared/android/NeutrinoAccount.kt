@@ -9,6 +9,7 @@ import com.neutrino.shared.android.storage.SecureStore
 import com.neutrino.shared.core.api.AuthClient
 import com.neutrino.shared.core.api.NeutrinoApi
 import com.neutrino.shared.core.api.NeutrinoAppConfig
+import com.neutrino.shared.core.api.ServerConnection
 import com.neutrino.shared.core.keys.DeviceKeyCheck
 import com.neutrino.shared.core.keys.KeyManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -110,12 +111,25 @@ class AccountSettings(private val context: Context, private val config: Neutrino
 
     val prefs = context.getSharedPreferences("${config.prefix}.settings", Context.MODE_PRIVATE)
     private val keyServer = "${config.prefix}.server_host"
+    private val keyUnencryptedServer = "${config.prefix}.unencrypted_server_accepted"
     private val keyDeviceName = "${config.prefix}.device_name"
     private val keyAppLock = "${config.prefix}.app_lock"
 
     var serverUrl: String
         get() = prefs.getString(keyServer, null) ?: config.defaultServerUrl
         set(value) = prefs.edit().putString(keyServer, config.normalizeServerUrl(value)).apply()
+
+    val connection: ServerConnection get() = connectionTo(serverUrl)
+
+    fun connectionTo(url: String) = ServerConnection(config.normalizeServerUrl(url))
+
+    /** Whether the user still has to accept a warning before this server may be used. */
+    fun needsConsent(connection: ServerConnection): Boolean =
+        !connection.isSecure && prefs.getString(keyUnencryptedServer, null) != connection.address
+
+    /** For this address only: another one asks again. */
+    fun acceptUnencrypted(connection: ServerConnection) =
+        prefs.edit().putString(keyUnencryptedServer, connection.address).apply()
 
     /**
      * How this device appears in the account's session list: "<device> - Neutrino Calendar", as the

@@ -78,9 +78,15 @@ fun LoginScreen(onRegister: () -> Unit) {
     var editingServer by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // What waits for the user to accept an unencrypted server.
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val connection = graph.settings.connectionTo(server)
 
-    fun submit() {
-        if (busy || email.isBlank() || password.isEmpty()) return
+    fun withConsent(action: () -> Unit) {
+        if (graph.settings.needsConsent(connection)) pending = action else action()
+    }
+
+    fun signIn() {
         busy = true
         error = null
         scope.launch {
@@ -96,6 +102,18 @@ fun LoginScreen(onRegister: () -> Unit) {
                 busy = false
             }
         }
+    }
+
+    fun submit() {
+        if (!busy && email.isNotBlank() && password.isNotEmpty()) withConsent(::signIn)
+    }
+
+    pending?.let { action ->
+        UnencryptedServerDialog(
+            connection,
+            onAccept = { graph.settings.acceptUnencrypted(connection); pending = null; action() },
+            onDismiss = { pending = null },
+        )
     }
 
     AuthScaffold {
@@ -120,16 +138,19 @@ fun LoginScreen(onRegister: () -> Unit) {
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         GradientButton(if (needsTotp) "Verify and sign in" else "Sign in", busy, enabled = email.isNotBlank() && password.isNotEmpty(), onClick = ::submit)
         // Registration happens on the server shown here, so an edited address must be saved first.
-        TextButton(onClick = { graph.setServerUrl(server); onRegister() }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Create an account") }
+        TextButton(onClick = { withConsent { graph.setServerUrl(server); onRegister() } }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Create an account") }
         if (editingServer) {
             OutlinedTextField(
                 server, { server = it }, label = { Text("Server") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                supportingText = { Text("For a self-hosted Neutrino. From the emulator, your computer is http://10.0.2.2:8080.") },
+                supportingText = {
+                    if (connection.isSecure) Text("For a self-hosted Neutrino. From the emulator, your computer is http://10.0.2.2:8080.")
+                    else Text("This connection isn’t encrypted.", color = MaterialTheme.colorScheme.error)
+                },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
         } else {
             TextButton(onClick = { editingServer = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                Text("Server: ${server.removePrefix("https://")}", style = MaterialTheme.typography.bodySmall)
+                Text("Server: ${connection.label}", style = MaterialTheme.typography.bodySmall)
             }
         }
     }
