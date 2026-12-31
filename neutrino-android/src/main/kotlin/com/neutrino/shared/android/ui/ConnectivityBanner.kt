@@ -8,9 +8,14 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Schedule
@@ -56,6 +61,8 @@ fun ConnectivityBanner(
     activity: SyncActivity = SyncActivity.Idle,
     keepsChangesOffline: Boolean = true,
     onRetry: (() -> Unit)? = null,
+    /** Told when the strip comes and goes. Its background covers the status bar, so what is under it must not leave room for that bar too. */
+    onShownChange: (Boolean) -> Unit = {},
 ) {
     // Set the first time the device is seen offline, so the first `true` at launch is not a reconnect.
     var hasBeenOffline by rememberSaveable { mutableStateOf(false) }
@@ -79,6 +86,7 @@ fun ConnectivityBanner(
     // What to draw while the banner animates out, when `state` is already null.
     val shown = remember { mutableStateOf<ConnectivityBannerState?>(null) }
     if (state != null) shown.value = state
+    LaunchedEffect(state != null) { onShownChange(state != null) }
 
     AnimatedVisibility(
         visible = state != null,
@@ -101,6 +109,8 @@ private fun BannerRow(state: ConnectivityBannerState, onRetry: (() -> Unit)?) {
         Modifier
             .fillMaxWidth()
             .background(background)
+            // Nothing where the app has left room for the bar already.
+            .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .semantics { liveRegion = LiveRegionMode.Polite }
             .testTag("connectivityBanner"),
@@ -116,7 +126,7 @@ private fun BannerRow(state: ConnectivityBannerState, onRetry: (() -> Unit)?) {
             state.message,
             style = MaterialTheme.typography.bodySmall,
             color = foreground,
-            maxLines = 2,
+            maxLines = linesUnlessLarge(2),
             modifier = Modifier.weight(1f),
         )
         val title = state.actionTitle
