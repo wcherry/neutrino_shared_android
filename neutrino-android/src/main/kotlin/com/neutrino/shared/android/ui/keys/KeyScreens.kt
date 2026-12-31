@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -52,6 +53,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -68,6 +71,7 @@ import com.neutrino.shared.android.LocalNeutrinoAccount
 import com.neutrino.shared.android.ui.LocalNeutrinoBrand
 import com.neutrino.shared.android.ui.NeutrinoBrand
 import com.neutrino.shared.android.ui.VerticalSpace
+import com.neutrino.shared.android.ui.spelledOut
 import com.neutrino.shared.core.keys.ArchivedKeys
 import com.neutrino.shared.core.keys.KeyBundleParser
 import com.neutrino.shared.core.keys.MobileKeyQr
@@ -169,8 +173,8 @@ fun EncryptionSetupScreen(onDone: () -> Unit) {
                 OutlinedButton(onClick = { copySensitive(context, "Recovery kit", k) }) {
                     Icon(Icons.Filled.ContentCopy, null, Modifier.size(18.dp)); Text("  Copy recovery kit")
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(saved, { saved = it })
+                Row(Modifier.fillMaxWidth().toggleable(saved, role = Role.Checkbox) { saved = it }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(saved, null, Modifier.padding(12.dp))
                     Text("I have saved my recovery kit somewhere safe.", style = MaterialTheme.typography.bodyMedium)
                 }
                 Button(onClick = onDone, enabled = saved, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
@@ -190,8 +194,9 @@ fun EncryptionSetupScreen(onDone: () -> Unit) {
 @Composable
 fun KitBox(kit: String) {
     Text(
-        kit, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 20.sp, softWrap = false,
-        maxLines = Int.MAX_VALUE,
+        spelledOut(kit), fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 20.sp,
+        // Large text would run off the side, and part of a kit is no kit.
+        softWrap = LocalDensity.current.fontScale > 1f,
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(14.dp),
     )
@@ -237,7 +242,7 @@ fun PairingScreen(onDone: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    Pairing.confirmationCode(session.offer, r).chunked(3).joinToString(" "),
+                    spelledOut(Pairing.confirmationCode(session.offer, r).chunked(3).joinToString(" ")),
                     style = MaterialTheme.typography.displayMedium, fontFamily = FontFamily.Monospace,
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
