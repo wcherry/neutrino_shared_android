@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [drive, calendar, docs, notes, sheets, photos]
+        app: [drive, calendar, docs, notes, sheets, photos, slides]
     steps:
       - uses: actions/checkout@v4
         with:
